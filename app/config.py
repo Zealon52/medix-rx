@@ -44,7 +44,7 @@ class Settings:
     AI_API_KEY = _clean("AI_API_KEY") or _clean("OPENAI_API_KEY")
     AI_BASE_URL = os.getenv("AI_BASE_URL", "https://api.groq.com/openai/v1")
     TRANSCRIBE_MODEL = os.getenv("TRANSCRIBE_MODEL", "whisper-large-v3")
-    EXTRACT_MODEL = os.getenv("EXTRACT_MODEL", "llama-3.3-70b-versatile")
+    EXTRACT_MODEL = os.getenv("EXTRACT_MODEL", "openai/gpt-oss-120b")
 
     # --- Storage ---
     DATA_DIR = Path(os.getenv("DATA_DIR", "./data"))

@@ -17,7 +17,7 @@ services:
       - key: TRANSCRIBE_MODEL
         value: whisper-large-v3
       - key: EXTRACT_MODEL
-        value: llama-3.3-70b-versatile
+        value: openai/gpt-oss-120b
       - key: WA_VERIFY_TOKEN
         generateValue: true
       - key: WA_TOKEN
