@@ -9,9 +9,11 @@ from reportlab.lib.enums import TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.platypus import (BaseDocTemplate, Frame, Image, KeepTogether, PageTemplate,
                                 Paragraph, Spacer, Table, TableStyle)
 
+from . import layout as lh
 from .config import settings
 
 W, H = A4
@@ -52,15 +54,67 @@ def _bullets(items):
     return [_p(f"\u2022 {i}") for i in items if str(i).strip()]
 
 
+INK = colors.HexColor("#14213d")
+
+
+def _put(c, fld: dict, text: str, parts: list[str] | None = None, size: float = 10.5):
+    """Write `text` on a pre-printed field's underline (parts = one string per blank segment)."""
+    if not text:
+        return
+    y = H - fld["y"] * H + 2.2
+    c.setFillColor(INK)
+    segs = fld["segments"]
+    if parts and len(segs) == len(parts):
+        c.setFont("Helvetica", size)
+        for (a, z), t in zip(segs, parts):
+            c.drawCentredString((a + z) / 2 * W, y, t)
+        return
+    a, z = segs[0][0] * W, segs[-1][1] * W
+    while stringWidth(text, "Helvetica", size) > (z - a - 4) and size > 6.5:
+        size -= 0.5
+    c.setFont("Helvetica", size)
+    c.drawString(a + 3, y, text)
+
+
+def _fill_printed_fields(c, lay: dict, visit: dict, now: datetime):
+    f = lay["fields"]
+    hs = sorted(v["label_h"] for v in f.values())
+    size = max(9.5, min(12.0, hs[len(hs) // 2] * H * 0.62))   # one consistent size for all fields
+    if "patient_name" in f:
+        _put(c, f["patient_name"], visit.get("patient_name") or "", size=size)
+    age, sex = visit.get("patient_age") or "", visit.get("patient_sex") or ""
+    if "age_sex" in f:
+        _put(c, f["age_sex"], " / ".join(x for x in (age, sex) if x), size=size)
+    else:
+        if "age" in f:
+            _put(c, f["age"], age, size=size)
+        if "sex" in f:
+            _put(c, f["sex"], sex, size=size)
+    if "date" in f:
+        _put(c, f["date"], now.strftime("%d/%m/%Y"), [now.strftime("%d"), now.strftime("%m"), now.strftime("%Y")], size)
+    if "phone" in f:
+        _put(c, f["phone"], visit.get("patient_phone") or "", size=size)
+
+
 def build_prescription_pdf(doctor: dict, visit: dict, rx: dict, out_path: str | Path) -> Path:
     out_path = Path(out_path)
     letterhead = doctor.get("letterhead_path")
-    top_reserved = H * settings.HEADER_FRACTION if letterhead else 38 * mm
-    bottom_reserved = H * settings.FOOTER_FRACTION if letterhead else 12 * mm
+    lay = lh.get_layout(letterhead) if letterhead and settings.LETTERHEAD_AUTODETECT else None
+    fields = (lay or {}).get("fields", {})
+    now = datetime.now()
+    if lay and lay.get("body_top") is not None:
+        top_reserved = H * lay["body_top"] + 2 * mm
+        bottom_reserved = H * (1 - lay["body_bottom"])
+    else:
+        top_reserved = H * settings.HEADER_FRACTION if letterhead else 38 * mm
+        bottom_reserved = H * settings.FOOTER_FRACTION if letterhead else 12 * mm
+    left = max(MARGIN_X, (lay or {}).get("body_left", 0) * W)
 
     def on_page(c, d):
         if letterhead and Path(letterhead).exists():
             c.drawImage(letterhead, 0, 0, W, H, preserveAspectRatio=False, mask="auto")
+            if fields:
+                _fill_printed_fields(c, lay, visit, now)
         else:  # fallback text header if no letterhead was uploaded
             c.setFont("Helvetica-Bold", 15)
             c.drawString(MARGIN_X, H - 20 * mm, f"Dr. {doctor.get('name', '')}")
@@ -72,27 +126,30 @@ def build_prescription_pdf(doctor: dict, visit: dict, rx: dict, out_path: str | 
         c.setFillColor(colors.HexColor("#777777"))
         c.drawString(MARGIN_X, bottom_reserved + 3 * mm, f"{visit['id']}  \u00b7  Page {d.page}")
 
-    frame = Frame(MARGIN_X, bottom_reserved + 8 * mm, W - 2 * MARGIN_X,
+    frame = Frame(left, bottom_reserved + 8 * mm, W - left - MARGIN_X,
                   H - top_reserved - bottom_reserved - 10 * mm, id="body", showBoundary=0)
     doc = BaseDocTemplate(str(out_path), pagesize=A4, title=f"Prescription {visit['id']}",
                           author=f"Dr. {doctor.get('name', '')}")
     doc.addPageTemplates([PageTemplate(id="rx", frames=[frame], onPage=on_page)])
 
     s = []
-    # --- patient strip ---
-    date = datetime.now().strftime("%d %b %Y")
+    # --- patient strip: only for details the letterhead has no pre-printed field for ---
+    date = now.strftime("%d %b %Y")
     age_sex = " / ".join(x for x in [visit.get("patient_age") or "", visit.get("patient_sex") or ""] if x)
-    strip = Table(
-        [[Paragraph(f"<b>Patient:</b> {escape(visit.get('patient_name') or '')}", BODY),
-          Paragraph(f"<b>Age/Sex:</b> {escape(age_sex)}", BODY),
-          Paragraph(f"<b>Date:</b> {date}", RIGHT)]],
-        colWidths=[0.5 * frame._width, 0.25 * frame._width, 0.25 * frame._width],
-    )
-    strip.setStyle(TableStyle([
-        ("LINEBELOW", (0, 0), (-1, 0), 0.6, colors.HexColor("#1f3b5c")),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4), ("LEFTPADDING", (0, 0), (-1, -1), 0),
-    ]))
-    s += [strip, Spacer(1, 4)]
+    cells = []
+    if "patient_name" not in fields:
+        cells.append(Paragraph(f"<b>Patient:</b> {escape(visit.get('patient_name') or '')}", BODY))
+    if "age_sex" not in fields and not ("age" in fields and "sex" in fields):
+        cells.append(Paragraph(f"<b>Age/Sex:</b> {escape(age_sex)}", BODY))
+    if "date" not in fields:
+        cells.append(Paragraph(f"<b>Date:</b> {date}", RIGHT))
+    if cells:
+        strip = Table([cells], colWidths=[frame._width / len(cells)] * len(cells))
+        strip.setStyle(TableStyle([
+            ("LINEBELOW", (0, 0), (-1, 0), 0.6, colors.HexColor("#1f3b5c")),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ]))
+        s += [strip, Spacer(1, 4)]
 
     for title, key in (("Chief complaints", "chief_complaints"), ("Findings", "findings")):
         if rx.get(key):
@@ -103,7 +160,8 @@ def build_prescription_pdf(doctor: dict, visit: dict, rx: dict, out_path: str | 
     # --- medications table ---
     meds = rx.get("medications") or []
     if meds:
-        s.append(_p("Rx", RX))
+        if not (lay or {}).get("has_rx"):   # the letterhead may already carry a printed Rx symbol
+            s.append(_p("Rx", RX))
         rows = [[Paragraph(f"<b>{h}</b>", SMALL) for h in ("#", "Medicine", "Dose", "Frequency", "Duration", "Instructions")]]
         for i, m in enumerate(meds, 1):
             name = " ".join(x for x in [m.get("form", "").title() if m.get("form") else "", m.get("name", ""), m.get("strength", "")] if x)
@@ -143,7 +201,7 @@ def build_prescription_pdf(doctor: dict, visit: dict, rx: dict, out_path: str | 
     ]
     s += [Spacer(1, 10), KeepTogether(sig), Spacer(1, 6),
           _p(f"Prepared from the doctor's dictation and reviewed/approved by the doctor on "
-             f"{datetime.now().strftime('%d %b %Y %H:%M')}. Valid only with the doctor's stamp.", SMALL)]
+             f"{now.strftime('%d %b %Y %H:%M')}. Valid only with the doctor's stamp.", SMALL)]
 
     doc.build(s)
     return out_path

@@ -8,12 +8,13 @@ States
          --edit (text or voice)--> REVIEW (regenerated)
          --cancel--> IDLE
 """
+import asyncio
 import json
 import logging
 import re
 from pathlib import Path
 
-from . import ai, db, pdf
+from . import ai, db, layout, pdf
 from . import whatsapp as wa
 from .config import settings
 
@@ -103,6 +104,11 @@ async def _onboard_letterhead(s, d, msg, mtype, text, cmd):
         if not path:
             return
         db.update_doctor(s, letterhead_path=str(path), state="ONBOARD_STAMP")
+        lay = await asyncio.to_thread(layout.get_layout, path) if settings.LETTERHEAD_AUTODETECT else None
+        found = layout.describe(lay)
+        if found:
+            await wa.send_text(s, f"🔎 I found these pre-printed fields on your letterhead: *{found}*. "
+                                  "I'll fill them in automatically.")
     await wa.send_text(s, "Great. Finally, send a clear photo of your *stamp with signature* on white paper. "
                           "I'll remove the paper background automatically.")
 
@@ -125,8 +131,8 @@ async def _onboard_stamp(s, d, msg, mtype, text, cmd):
         settings.DATA_DIR / "pdf" / f"sample_{s}.pdf")
     mid = await wa.upload_media(sample, "application/pdf")
     await wa.send_document(s, mid, "Sample_Prescription.pdf", "Here's how your prescriptions will look.")
-    await wa.send_text(s, "✅ Setup complete! If text overlaps your letterhead artwork, tell your admin to adjust "
-                          "HEADER_FRACTION / FOOTER_FRACTION, or send *setup* to redo.\n\n" + HELP)
+    await wa.send_text(s, "✅ Setup complete! If anything looks misplaced on your letterhead, send *setup* to redo it "
+                          "(a clean, blank A4 scan works best).\n\n" + HELP)
 
 
 async def _save_image(s, msg, mtype, stem) -> Path | None:

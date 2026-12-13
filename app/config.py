@@ -52,6 +52,8 @@ class Settings:
     DELETE_AUDIO_AFTER_TRANSCRIBE = os.getenv("DELETE_AUDIO_AFTER_TRANSCRIBE", "true").lower() == "true"
 
     # --- PDF layout: how much of the letterhead image is reserved for header/footer artwork ---
+    # Detect pre-printed fields / body area on the letterhead automatically (falls back to the fractions below)
+    LETTERHEAD_AUTODETECT = os.getenv("LETTERHEAD_AUTODETECT", "true").lower() == "true"
     HEADER_FRACTION = float(os.getenv("HEADER_FRACTION", "0.18"))  # top 18% of page
     FOOTER_FRACTION = float(os.getenv("FOOTER_FRACTION", "0.07"))  # bottom 7% of page
 

@@ -5,3 +5,5 @@ openai>=1.40
 reportlab>=4.0
 pillow>=10.0
 python-dotenv>=1.0
+numpy>=1.26
+rapidocr-onnxruntime>=1.3
