@@ -64,7 +64,8 @@ async def transcribe(audio_path: str | Path) -> str:
         r = await client.audio.transcriptions.create(
             model=settings.TRANSCRIBE_MODEL,
             file=f,
-            prompt="Doctor-patient medical consultation. Drug names, dosages, mg, ml, 1-0-1, BD, TDS, SOS.",
+            prompt=("Doctor-patient consultation in English mixed with Hindi/Telugu, written in Roman script. "
+                    "Fever hai, paracetamol 650 mg, 1-0-1, BD, TDS, SOS, after food, 3 din."),
         )
     return r.text.strip()
 

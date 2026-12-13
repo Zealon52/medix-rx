@@ -8,6 +8,8 @@ services:
     envVars:
       - key: DATA_DIR
         value: /tmp/rxdata          # free plan disk is temporary; fine for a demo
+      - key: HEADER_FRACTION
+        value: "0.34"              # tuned for the ClinicMedic letterhead (pre-printed patient fields + Rx)
       - key: PATIENT_SEND_MODE
         value: direct
       - key: AI_BASE_URL
