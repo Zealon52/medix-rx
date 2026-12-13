@@ -1,6 +1,6 @@
 """End-to-end simulation of the doctor conversation with WhatsApp + OpenAI mocked.
 Run: python -m tests.test_flow   (needs no network / API keys)"""
-import asyncio, json, os, sys, types, tempfile
+import asyncio, json, os, sqlite3, sys, types, tempfile
 from pathlib import Path
 
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
@@ -36,7 +36,10 @@ async def fake_transcribe(p): return "Doctor: Start Azithromycin 500 once daily 
 async def fake_extract(t, p): return json.loads(json.dumps(RX))
 async def fake_edit(rx, instr):
     rx = json.loads(json.dumps(rx)); rx["medications"][1]["duration"] = "5 days"; rx["review_flags"] = []; return rx
+PATIENT_VOICE = {"name": "Meena Devi", "age": "52", "sex": "F", "phone": "98765 43211"}
+async def fake_parse_patient(t): return dict(PATIENT_VOICE)
 ai.transcribe, ai.extract_prescription, ai.apply_edit = fake_transcribe, fake_extract, fake_edit
+ai.parse_patient_details = fake_parse_patient
 
 # demo assets: a letterhead and a stamp photo on white paper
 tmp = Path(os.environ["DATA_DIR"])
@@ -80,7 +83,34 @@ async def main():
     print("\nVISIT:", dict(v))
     assert any(p["to"] == PAT and p["type"] == "document" for p in sent)
     assert v["status"] == "SENT"
-    Path("/home/user/workspace/rxbot_test_output.pdf").write_bytes(Path(v["pdf_path"]).read_bytes())
+    Path(tempfile.gettempdir(), "rxbot_test_output.pdf").write_bytes(Path(v["pdf_path"]).read_bytes())
+
+    # ---- voice patient details ----
+    async def say(m, expect_state):
+        await flows.handle_message(DOC, m)
+        st = db.get_doctor(DOC)["state"]
+        print(f"\n>>> DOCTOR: {m['type']}  [state now: {st}]  BOT: {sent[-1].get('interactive', {}).get('body', {}).get('text') or sent[-1].get('text', {}).get('body', '')[:140]!r}")
+        assert st == expect_state, (st, expect_state)
+
+    await say(txt("new"), "VISIT_PATIENT")
+    await say(aud("A1"), "VISIT_PATIENT_CONFIRM")
+    pend = db.state_data(db.get_doctor(DOC))["pending"]
+    assert pend == {"patient_name": "Meena Devi", "patient_age": "52", "patient_sex": "F",
+                    "patient_phone": "919876543211"}, pend
+    await say(btn("patient_redo"), "VISIT_PATIENT")
+    await say(aud("A1"), "VISIT_PATIENT_CONFIRM")
+    await say(txt("Meena Devi, 52, F, 9876543299"), "VISIT_CONSENT")        # typed correction of the heard details
+    c = sqlite3.connect(settings.DB_PATH)
+    assert c.execute("SELECT patient_phone FROM visits ORDER BY rowid DESC LIMIT 1").fetchone()[0] == "919876543299"
+    await say(btn("cancel"), "IDLE")
+    await say(txt("new"), "VISIT_PATIENT")
+    await say(aud("A1"), "VISIT_PATIENT_CONFIRM")
+    await say(btn("patient_ok"), "VISIT_CONSENT")                           # confirmed as heard
+    await say(btn("cancel"), "IDLE")
+    PATIENT_VOICE["phone"] = ""                                             # number not said -> ask again, no visit
+    await say(txt("new"), "VISIT_PATIENT")
+    await say(aud("A1"), "VISIT_PATIENT")
+    assert "10-digit mobile number" in sent[-1]["text"]["body"]
     print("ALL CHECKS PASSED")
 
 asyncio.run(main())

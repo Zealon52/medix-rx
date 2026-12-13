@@ -2,7 +2,8 @@
 
 States
   ONBOARD_NAME -> ONBOARD_QUAL -> ONBOARD_REG -> ONBOARD_CLINIC -> ONBOARD_LETTERHEAD -> ONBOARD_STAMP -> IDLE
-  IDLE --"new"--> VISIT_PATIENT --(details)--> VISIT_CONSENT --(yes)--> RECORDING
+  IDLE --"new"--> VISIT_PATIENT --(typed details)--> VISIT_CONSENT --(yes)--> RECORDING
+                         --(voice note)--> VISIT_PATIENT_CONFIRM --(yes)--> VISIT_CONSENT
   RECORDING --voice notes...--> "done" --> (transcribe + extract + PDF) --> REVIEW
   REVIEW --approve--> send to patient --> IDLE
          --edit (text or voice)--> REVIEW (regenerated)
@@ -160,7 +161,8 @@ async def _idle(s, d, msg, mtype, text, cmd):
                                      "First, a one-time setup. What is your *full name*? (without 'Dr.')")
     if cmd in ("new", "visit", "new_visit"):
         db.update_doctor(s, state="VISIT_PATIENT", state_data={})
-        return await wa.send_text(s, "New visit. Send patient details in one line:\n"
+        return await wa.send_text(s, "New visit. Send the patient details as a *voice note* "
+                                     "(say name, age, sex and WhatsApp number) or type them in one line:\n"
                                      "*Name, Age, Sex, WhatsApp number*\n\n"
                                      "e.g. _Ravi Kumar, 34, M, 9876543210_")
     if mtype == "audio":
@@ -180,16 +182,80 @@ def _parse_patient(text: str) -> dict | None:
     return {"patient_name": name, "patient_age": age, "patient_sex": sex, "patient_phone": phone}
 
 
-async def _visit_patient(s, d, msg, mtype, text, cmd):
-    p = _parse_patient(text)
-    if not p:
-        return await wa.send_text(s, "I couldn't read that. Format: *Name, Age, Sex, WhatsApp number*")
+async def _ask_consent(s, p):
     vid = db.create_visit(s, **p)
     db.update_doctor(s, state="VISIT_CONSENT", state_data={"visit_id": vid})
     await wa.send_buttons(s, f"Patient: *{p['patient_name']}* ({p['patient_age']}/{p['patient_sex']}), "
                              f"+{p['patient_phone']}\n\nHas the patient *consented* to this consultation being "
                              f"recorded and to receiving the prescription on WhatsApp?",
                           [("consent_yes", "Yes, consented"), ("cancel", "No / Cancel")])
+
+
+def _patient_from_voice(d: dict) -> tuple[dict | None, list[str]]:
+    """Normalise the AI-extracted details; returns (patient or None, list of missing fields)."""
+    phone = re.sub(r"\D", "", d.get("phone") or "")
+    if len(phone) == 10:
+        phone = "91" + phone
+    if len(phone) == 11 and phone.startswith("0"):
+        phone = "91" + phone[1:]
+    missing = [label for label, ok in (("name", bool((d.get("name") or "").strip())),
+                                       ("age", bool((d.get("age") or "").strip())),
+                                       ("sex", bool(d.get("sex"))),
+                                       ("10-digit mobile number", 11 <= len(phone) <= 15)) if not ok]
+    if missing:
+        return None, missing
+    return {"patient_name": d["name"].strip(), "patient_age": d["age"].strip(),
+            "patient_sex": d["sex"], "patient_phone": phone}, []
+
+
+async def _transcribe_voice(msg) -> str:
+    path, _ = await wa.download_media(msg["audio"]["id"], settings.DATA_DIR / "audio")
+    try:
+        return await ai.transcribe(path)
+    finally:
+        if settings.DELETE_AUDIO_AFTER_TRANSCRIBE:
+            Path(path).unlink(missing_ok=True)
+
+
+async def _visit_patient(s, d, msg, mtype, text, cmd):
+    if mtype == "audio":  # doctor speaks the patient details
+        try:
+            heard = await _transcribe_voice(msg)
+            p, missing = _patient_from_voice(await ai.parse_patient_details(heard))
+        except Exception:
+            log.exception("voice patient details failed")
+            return await wa.send_text(s, "Sorry, I couldn't process that voice note. Please try again or type: "
+                                         "*Name, Age, Sex, WhatsApp number*")
+        if not p:
+            return await wa.send_text(s, f"I heard: _{heard[:200]}_\n\nBut I couldn't get the patient's "
+                                         f"*{', '.join(missing)}*. Please send the voice note again, or type "
+                                         f"*Name, Age, Sex, WhatsApp number*.")
+        db.update_doctor(s, state="VISIT_PATIENT_CONFIRM", state_data={"pending": p})
+        return await wa.send_buttons(
+            s, f"I heard:\n*{p['patient_name']}*, {p['patient_age']}, {p['patient_sex']}\n"
+               f"WhatsApp: *+{p['patient_phone']}*\n\nIs this correct? Check the number carefully. "
+               f"(Or type the corrected details: _Name, Age, Sex, Number_)",
+            [("patient_ok", "Yes, correct"), ("patient_redo", "Re-enter")])
+    p = _parse_patient(text)
+    if not p:
+        return await wa.send_text(s, "I couldn't read that. Send a voice note, or type: "
+                                     "*Name, Age, Sex, WhatsApp number*")
+    await _ask_consent(s, p)
+
+
+async def _visit_patient_confirm(s, d, msg, mtype, text, cmd):
+    if cmd == "patient_ok":
+        return await _ask_consent(s, db.state_data(d)["pending"])
+    if cmd == "patient_redo" or mtype == "audio":
+        db.update_doctor(s, state="VISIT_PATIENT", state_data={})
+        if mtype == "audio":
+            return await _visit_patient(s, db.get_doctor(s), msg, mtype, text, cmd)
+        return await wa.send_text(s, "OK. Send the patient details again, as a voice note or typed: "
+                                     "*Name, Age, Sex, WhatsApp number*")
+    p = _parse_patient(text)  # typed correction
+    if not p:
+        return await wa.send_text(s, "Tap *Yes, correct*, or type: *Name, Age, Sex, WhatsApp number*")
+    await _ask_consent(s, p)
 
 
 async def _visit_consent(s, d, msg, mtype, text, cmd):
@@ -306,6 +372,6 @@ def _profile_text(d):
 HANDLERS = {
     "ONBOARD_NAME": _onboard_name, "ONBOARD_QUAL": _onboard_qual, "ONBOARD_REG": _onboard_reg,
     "ONBOARD_CLINIC": _onboard_clinic, "ONBOARD_LETTERHEAD": _onboard_letterhead, "ONBOARD_STAMP": _onboard_stamp,
-    "IDLE": _idle, "VISIT_PATIENT": _visit_patient, "VISIT_CONSENT": _visit_consent,
+    "IDLE": _idle, "VISIT_PATIENT": _visit_patient, "VISIT_PATIENT_CONFIRM": _visit_patient_confirm, "VISIT_CONSENT": _visit_consent,
     "RECORDING": _recording, "REVIEW": _review,
 }

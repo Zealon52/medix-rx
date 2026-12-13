@@ -70,25 +70,27 @@ async def transcribe(audio_path: str | Path) -> str:
     return r.text.strip()
 
 
-async def _structured(messages: list[dict]) -> dict:
+async def _structured(messages: list[dict], schema: dict = None, name: str = "prescription", loose=None) -> dict:
     """Prefer strict JSON-schema output; fall back to plain JSON mode for providers/models
     (e.g. many free Groq models) that don't support json_schema."""
+    schema = schema or RX_SCHEMA
+    loose = loose or _normalise
     try:
         r = await client.chat.completions.create(
             model=settings.EXTRACT_MODEL, temperature=0, messages=messages,
             response_format={"type": "json_schema",
-                             "json_schema": {"name": "prescription", "strict": True, "schema": RX_SCHEMA}},
+                             "json_schema": {"name": name, "strict": True, "schema": schema}},
         )
         return json.loads(r.choices[0].message.content)
     except Exception:
         hint = {"role": "system", "content": "Return ONLY a JSON object matching this JSON schema "
                                              "(every key present, use empty strings/arrays when unknown):\n"
-                                             + json.dumps(RX_SCHEMA)}
+                                             + json.dumps(schema)}
         r = await client.chat.completions.create(
             model=settings.EXTRACT_MODEL, temperature=0, messages=[messages[0], hint, *messages[1:]],
             response_format={"type": "json_object"},
         )
-        return _normalise(json.loads(r.choices[0].message.content))
+        return loose(json.loads(r.choices[0].message.content))
 
 
 def _normalise(rx: dict) -> dict:
@@ -118,3 +120,31 @@ async def apply_edit(rx: dict, instruction: str) -> dict:
                                                "that the instruction resolves."},
         {"role": "user", "content": f"Current prescription JSON:\n{json.dumps(rx)}\n\nDoctor's edit:\n{instruction}"},
     ])
+
+
+PATIENT_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["name", "age", "sex", "phone"],
+    "properties": {
+        "name": {"type": "string", "description": "Patient's full name, Latin script, properly capitalised"},
+        "age": {"type": "string", "description": "As said, e.g. '34' or '6 months'; empty if not said"},
+        "sex": {"type": "string", "enum": ["M", "F", "O", ""], "description": "M, F or O; empty if not said"},
+        "phone": {"type": "string", "description": "Digits only. Convert spoken digits (English/Hindi/Telugu words) "
+                                                   "to numerals. Empty if not said."},
+    },
+}
+
+PATIENT_SYSTEM = """You extract a patient's registration details from a short voice message by a doctor
+(English, possibly mixed with Hindi/Telugu/other Indian languages). Return name, age, sex and the patient's
+WhatsApp/mobile number. Never guess: if a detail was not said, leave it empty. For the phone number output
+digits only, exactly as spoken (do not add or drop digits)."""
+
+
+def _loose_patient(d: dict) -> dict:
+    return {k: str(d.get(k, "") or "") for k in PATIENT_SCHEMA["properties"]}
+
+
+async def parse_patient_details(transcript: str) -> dict:
+    return await _structured(
+        [{"role": "system", "content": PATIENT_SYSTEM}, {"role": "user", "content": transcript}],
+        schema=PATIENT_SCHEMA, name="patient", loose=_loose_patient)
