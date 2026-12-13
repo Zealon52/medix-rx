@@ -1,0 +1,30 @@
+# One-click deploy on Render (free plan): New + > Blueprint > pick this repo
+services:
+  - type: web
+    name: rx-assistant
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATA_DIR
+        value: /tmp/rxdata          # free plan disk is temporary; fine for a demo
+      - key: PATIENT_SEND_MODE
+        value: direct
+      - key: AI_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: TRANSCRIBE_MODEL
+        value: whisper-large-v3
+      - key: EXTRACT_MODEL
+        value: llama-3.3-70b-versatile
+      - key: WA_VERIFY_TOKEN
+        generateValue: true
+      - key: WA_TOKEN
+        sync: false
+      - key: WA_PHONE_NUMBER_ID
+        sync: false
+      - key: WA_APP_SECRET
+        sync: false
+      - key: AI_API_KEY
+        sync: false
+      - key: ALLOWED_DOCTORS
+        sync: false
